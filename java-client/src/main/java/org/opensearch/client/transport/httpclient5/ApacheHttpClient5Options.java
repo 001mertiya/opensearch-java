@@ -11,6 +11,7 @@ package org.opensearch.client.transport.httpclient5;
 import static org.opensearch.client.transport.TransportHeaders.ACCEPT;
 import static org.opensearch.client.transport.TransportHeaders.USER_AGENT;
 
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -39,7 +40,8 @@ public class ApacheHttpClient5Options implements TransportOptions {
         HttpAsyncResponseConsumerFactory.HeapBufferedResponseConsumerFactory.DEFAULT,
         null,
         null,
-        Collections.emptyMap()
+        Collections.emptyMap(),
+        null
     ).build();
 
     private final List<Header> headers;
@@ -47,6 +49,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
     private final WarningsHandler warningsHandler;
     private final RequestConfig requestConfig;
     private Map<String, String> queryParameters;
+    private final Duration requestTimeout;
 
     private ApacheHttpClient5Options(Builder builder) {
         this.headers = Collections.unmodifiableList(new ArrayList<>(builder.headers));
@@ -54,6 +57,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
         this.warningsHandler = builder.warningsHandler;
         this.requestConfig = builder.requestConfig;
         this.queryParameters = Collections.unmodifiableMap(new HashMap<>(builder.queryParameters));
+        this.requestTimeout = builder.requestTimeout;
     }
 
     public HttpAsyncResponseConsumerFactory getHttpAsyncResponseConsumerFactory() {
@@ -66,6 +70,14 @@ public class ApacheHttpClient5Options implements TransportOptions {
 
     public RequestConfig getRequestConfig() {
         return requestConfig;
+    }
+
+    /**
+     * The maximum total time to allow for a request to complete, including every node-hop retry
+     * attempted along the way. {@code null} means no overall bound is enforced (the default).
+     */
+    public Duration getRequestTimeout() {
+        return requestTimeout;
     }
 
     @Override
@@ -89,7 +101,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
 
     @Override
     public Builder toBuilder() {
-        return new Builder(headers, httpAsyncResponseConsumerFactory, warningsHandler, requestConfig, queryParameters);
+        return new Builder(headers, httpAsyncResponseConsumerFactory, warningsHandler, requestConfig, queryParameters, requestTimeout);
     }
 
     public static class Builder implements TransportOptions.Builder {
@@ -98,6 +110,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
         private WarningsHandler warningsHandler;
         private RequestConfig requestConfig;
         private Map<String, String> queryParameters;
+        private Duration requestTimeout;
 
         private Builder(Builder builder) {
             this(
@@ -105,7 +118,8 @@ public class ApacheHttpClient5Options implements TransportOptions {
                 builder.httpAsyncResponseConsumerFactory,
                 builder.warningsHandler,
                 builder.requestConfig,
-                builder.queryParameters
+                builder.queryParameters,
+                builder.requestTimeout
             );
         }
 
@@ -114,13 +128,15 @@ public class ApacheHttpClient5Options implements TransportOptions {
             HttpAsyncResponseConsumerFactory httpAsyncResponseConsumerFactory,
             WarningsHandler warningsHandler,
             RequestConfig requestConfig,
-            Map<String, String> queryParameters
+            Map<String, String> queryParameters,
+            Duration requestTimeout
         ) {
             this.headers = new ArrayList<>(headers);
             this.httpAsyncResponseConsumerFactory = httpAsyncResponseConsumerFactory;
             this.warningsHandler = warningsHandler;
             this.requestConfig = requestConfig;
             this.queryParameters = new HashMap<>(queryParameters);
+            this.requestTimeout = requestTimeout;
         }
 
         /**
@@ -213,6 +229,20 @@ public class ApacheHttpClient5Options implements TransportOptions {
          */
         public Builder setRequestConfig(RequestConfig requestConfig) {
             this.requestConfig = requestConfig;
+            return this;
+        }
+
+        /**
+         * Set the maximum total time to allow for a request to complete, including every
+         * node-hop retry attempted along the way (unlike {@link RequestConfig}'s connect/socket
+         * timeouts, which only bound a single attempt against a single node). {@code null}
+         * (the default) means no overall bound is enforced.
+         *
+         * @param requestTimeout the overall request timeout, or {@code null} for no bound
+         * @return Builder
+         */
+        public Builder setRequestTimeout(Duration requestTimeout) {
+            this.requestTimeout = requestTimeout;
             return this;
         }
 

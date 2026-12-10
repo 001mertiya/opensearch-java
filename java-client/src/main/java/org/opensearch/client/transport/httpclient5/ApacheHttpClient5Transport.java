@@ -23,6 +23,7 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -39,11 +40,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
@@ -170,9 +171,17 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
         Endpoint<RequestT, ResponseT, ErrorT> endpoint,
         @Nullable TransportOptions options
     ) throws IOException {
+        final CompletableFuture<ResponseT> future = performRequestAsync(request, endpoint, options);
         try {
-            return performRequestAsync(request, endpoint, options).get();
+            return future.get();
         } catch (final Exception ex) {
+            // get() can fail because the caller gave up (e.g. a thread interrupt from the caller's
+            // own shorter timeout, which by itself neither cancels `future` nor stops the retry
+            // chain underneath it) just as much as from a real request failure. Either way, cancel
+            // so the retry loop's listener.isDone() check (see performRequestAsync's cancel()
+            // override) sees it and stops node-hopping, instead of continuing to retry in the
+            // background for a result nobody will read.
+            future.cancel(false);
             Exception cause = extractAndWrapCause(ex);
             if (cause instanceof IOException) {
                 throw (IOException) cause;
@@ -204,13 +213,84 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
             future.completeExceptionally(ex);
         }
 
-        return future.thenApply(r -> {
-            try {
-                return (ResponseT) prepareResponse(r, endpoint);
-            } catch (final IOException ex) {
-                throw new CompletionException(ex);
+        // Returning future.thenApply(...) directly would let a caller's cancel() on the returned
+        // stage complete only that dependent stage: CompletableFuture never propagates cancellation
+        // upstream, so `future` (the listener the retry loop in performRequestAsync checks via
+        // listener.isDone()) would stay incomplete and node-hopping would continue regardless of the
+        // caller having given up. Returning a future that overrides cancel() to cancel `future` (and
+        // abort whatever node attempt is currently in flight via clientReq) is what makes a caller's
+        // own timeout/cancellation actually stop the retry chain, instead of just abandoning it.
+        final CompletableFuture<ResponseT> result = new CompletableFuture<ResponseT>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                final boolean cancelled = super.cancel(mayInterruptIfRunning);
+                if (cancelled) {
+                    future.cancel(mayInterruptIfRunning);
+                    clientReq.cancel();
+                }
+                return cancelled;
+            }
+        };
+        future.whenComplete((r, ex) -> {
+            if (ex != null) {
+                result.completeExceptionally(ex);
+            } else {
+                try {
+                    result.complete((ResponseT) prepareResponse(r, endpoint));
+                } catch (final Throwable t) {
+                    // Must not let anything (e.g. a RuntimeException from a malformed response body)
+                    // escape uncaught here: this runs on the http client's callback thread, not the
+                    // caller's, so an uncompleted `result` would leave the caller's get() blocked
+                    // forever instead of surfacing the failure.
+                    result.completeExceptionally(t);
+                }
             }
         });
+
+        // Bounds the total time this call may spend, including every node-hop retry triggered
+        // along the way: without this, each hop in the private performRequestAsync below gets its
+        // own fresh per-attempt connect/response timeout from
+        // ApacheHttpClient5Options#getRequestConfig(), so the worst-case total latency scales with
+        // numberOfNodes * perAttemptTimeout and otherwise has no ceiling.
+        // <p>
+        // Per-request options take precedence, but fall back to the transport-level default so a
+        // requestTimeout configured once at transport-construction time still applies to calls that
+        // pass their own TransportOptions (e.g. just to add a header) without re-specifying it.
+        // <p>
+        // Uses CompletableFuture's own shared delay scheduler (CompletableFuture.delayedExecutor;
+        // a single lazily-created, JDK-managed daemon thread) rather than a dedicated
+        // ScheduledExecutorService, so there's no extra thread pool to size or close().
+        // <p>
+        // Completes `future` directly (not `result`) with the timeout exception, so it flows
+        // through the same future.whenComplete(...) path above as every other transport failure,
+        // and so the retry loop's listener.isDone() check (listener == future) sees it and stops
+        // hopping to further nodes. clientReq.cancel() only runs if this task's completion actually
+        // won the race (i.e. the request wasn't already done), avoiding clobbering a real response
+        // or another completion's exception.
+        final Duration requestTimeout = (requestOptions.getRequestTimeout() != null)
+            ? requestOptions.getRequestTimeout()
+            : transportOptions.getRequestTimeout();
+        if (requestTimeout != null && !requestTimeout.isNegative() && !requestTimeout.isZero()) {
+            final CompletableFuture<Void> timeoutTask = CompletableFuture.runAsync(
+                () -> {
+                    final boolean timedOutFirst = future.completeExceptionally(
+                        new SocketTimeoutException(
+                            "Request did not complete within the configured requestTimeout of " + requestTimeout
+                        )
+                    );
+                    if (timedOutFirst) {
+                        clientReq.cancel();
+                    }
+                },
+                CompletableFuture.delayedExecutor(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
+            );
+            // Cancelling timeoutTask before it fires makes CompletableFuture skip running the action
+            // above entirely (see java.util.concurrent.CompletableFuture.AsyncRun#run), so a request
+            // that finishes before the deadline leaves no dangling scheduled work behind.
+            result.whenComplete((r, ex) -> timeoutTask.cancel(false));
+        }
+
+        return result;
     }
 
     @Override
@@ -414,7 +494,12 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
                         if (responseOrResponseException.responseException == null) {
                             listener.complete(responseOrResponseException.response);
                         } else {
-                            if (nodeTuple.nodes.hasNext()) {
+                            // listener.isDone() here means the caller already gave up and cancelled
+                            // the publicly-returned future (see performRequestAsync's cancel()
+                            // override); the overall request is over, so dispatching yet another
+                            // node hop would just be unbounded work with nobody left to read the
+                            // result.
+                            if (!listener.isDone() && nodeTuple.nodes.hasNext()) {
                                 performRequestAsync(nodeTuple, options, request, warningsHandler, listener);
                             } else {
                                 listener.completeExceptionally(responseOrResponseException.responseException);
@@ -429,7 +514,9 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
                 public void failed(Exception failure) {
                     try {
                         onFailure(context.node());
-                        if (nodeTuple.nodes.hasNext()) {
+                        // See the comment in completed() above: don't hop to another node once
+                        // the caller has already cancelled and moved on.
+                        if (!listener.isDone() && nodeTuple.nodes.hasNext()) {
                             performRequestAsync(nodeTuple, options, request, warningsHandler, listener);
                         } else {
                             listener.completeExceptionally(failure);
