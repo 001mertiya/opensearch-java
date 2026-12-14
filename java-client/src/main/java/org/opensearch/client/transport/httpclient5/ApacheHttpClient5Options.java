@@ -49,7 +49,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
     private final WarningsHandler warningsHandler;
     private final RequestConfig requestConfig;
     private Map<String, String> queryParameters;
-    private final Duration requestTimeout;
+    private final Duration endToEndOperationTimeout;
 
     private ApacheHttpClient5Options(Builder builder) {
         this.headers = Collections.unmodifiableList(new ArrayList<>(builder.headers));
@@ -57,7 +57,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
         this.warningsHandler = builder.warningsHandler;
         this.requestConfig = builder.requestConfig;
         this.queryParameters = Collections.unmodifiableMap(new HashMap<>(builder.queryParameters));
-        this.requestTimeout = builder.requestTimeout;
+        this.endToEndOperationTimeout = builder.endToEndOperationTimeout;
     }
 
     public HttpAsyncResponseConsumerFactory getHttpAsyncResponseConsumerFactory() {
@@ -76,8 +76,8 @@ public class ApacheHttpClient5Options implements TransportOptions {
      * The maximum total time to allow for a request to complete, including every node-hop retry
      * attempted along the way. {@code null} means no overall bound is enforced (the default).
      */
-    public Duration getRequestTimeout() {
-        return requestTimeout;
+    public Duration getEndToEndOperationTimeout() {
+        return endToEndOperationTimeout;
     }
 
     @Override
@@ -101,7 +101,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
 
     @Override
     public Builder toBuilder() {
-        return new Builder(headers, httpAsyncResponseConsumerFactory, warningsHandler, requestConfig, queryParameters, requestTimeout);
+        return new Builder(headers, httpAsyncResponseConsumerFactory, warningsHandler, requestConfig, queryParameters, endToEndOperationTimeout);
     }
 
     public static class Builder implements TransportOptions.Builder {
@@ -110,7 +110,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
         private WarningsHandler warningsHandler;
         private RequestConfig requestConfig;
         private Map<String, String> queryParameters;
-        private Duration requestTimeout;
+        private Duration endToEndOperationTimeout;
 
         private Builder(Builder builder) {
             this(
@@ -119,7 +119,7 @@ public class ApacheHttpClient5Options implements TransportOptions {
                 builder.warningsHandler,
                 builder.requestConfig,
                 builder.queryParameters,
-                builder.requestTimeout
+                builder.endToEndOperationTimeout
             );
         }
 
@@ -129,14 +129,14 @@ public class ApacheHttpClient5Options implements TransportOptions {
             WarningsHandler warningsHandler,
             RequestConfig requestConfig,
             Map<String, String> queryParameters,
-            Duration requestTimeout
+            Duration endToEndOperationTimeout
         ) {
             this.headers = new ArrayList<>(headers);
             this.httpAsyncResponseConsumerFactory = httpAsyncResponseConsumerFactory;
             this.warningsHandler = warningsHandler;
             this.requestConfig = requestConfig;
             this.queryParameters = new HashMap<>(queryParameters);
-            this.requestTimeout = requestTimeout;
+            this.endToEndOperationTimeout = endToEndOperationTimeout;
         }
 
         /**
@@ -238,11 +238,11 @@ public class ApacheHttpClient5Options implements TransportOptions {
          * timeouts, which only bound a single attempt against a single node). {@code null}
          * (the default) means no overall bound is enforced.
          *
-         * @param requestTimeout the overall request timeout, or {@code null} for no bound
+         * @param endToEndOperationTimeout the overall request timeout, or {@code null} for no bound
          * @return Builder
          */
-        public Builder setRequestTimeout(Duration requestTimeout) {
-            this.requestTimeout = requestTimeout;
+        public Builder setEndToEndOperationTimeout(Duration endToEndOperationTimeout) {
+            this.endToEndOperationTimeout = endToEndOperationTimeout;
             return this;
         }
 

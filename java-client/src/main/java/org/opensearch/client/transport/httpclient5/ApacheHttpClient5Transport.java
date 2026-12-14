@@ -254,7 +254,7 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
         // numberOfNodes * perAttemptTimeout and otherwise has no ceiling.
         // <p>
         // Per-request options take precedence, but fall back to the transport-level default so a
-        // requestTimeout configured once at transport-construction time still applies to calls that
+        // endToEndOperationTimeout configured once at transport-construction time still applies to calls that
         // pass their own TransportOptions (e.g. just to add a header) without re-specifying it.
         // <p>
         // Uses CompletableFuture's own shared delay scheduler (CompletableFuture.delayedExecutor;
@@ -267,22 +267,22 @@ public class ApacheHttpClient5Transport implements OpenSearchStreamingTransport 
         // hopping to further nodes. clientReq.cancel() only runs if this task's completion actually
         // won the race (i.e. the request wasn't already done), avoiding clobbering a real response
         // or another completion's exception.
-        final Duration requestTimeout = (requestOptions.getRequestTimeout() != null)
-            ? requestOptions.getRequestTimeout()
-            : transportOptions.getRequestTimeout();
-        if (requestTimeout != null && !requestTimeout.isNegative() && !requestTimeout.isZero()) {
+        final Duration endToEndOperationTimeout = (requestOptions.getEndToEndOperationTimeout() != null)
+            ? requestOptions.getEndToEndOperationTimeout()
+            : transportOptions.getEndToEndOperationTimeout();
+        if (endToEndOperationTimeout != null && !endToEndOperationTimeout.isNegative() && !endToEndOperationTimeout.isZero()) {
             final CompletableFuture<Void> timeoutTask = CompletableFuture.runAsync(
                 () -> {
                     final boolean timedOutFirst = future.completeExceptionally(
                         new SocketTimeoutException(
-                            "Request did not complete within the configured requestTimeout of " + requestTimeout
+                            "Request did not complete within the configured endToEndOperationTimeout of " + endToEndOperationTimeout
                         )
                     );
                     if (timedOutFirst) {
                         clientReq.cancel();
                     }
                 },
-                CompletableFuture.delayedExecutor(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                CompletableFuture.delayedExecutor(endToEndOperationTimeout.toMillis(), TimeUnit.MILLISECONDS)
             );
             // Cancelling timeoutTask before it fires makes CompletableFuture skip running the action
             // above entirely (see java.util.concurrent.CompletableFuture.AsyncRun#run), so a request
